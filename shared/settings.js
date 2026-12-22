@@ -1,5 +1,6 @@
 import { PRESETS, DEFAULT_DOC, newItem, cleanDomain, itemState } from "./core.js";
 import { h } from "./dom.js";
+import { usageCard } from "./dashboard.js";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const STATUS = { open: "Open now", gate: "Needs unlocking", limit: "Daily limit reached", blocked: "Blocked now" };
@@ -11,13 +12,19 @@ export async function mountSettings(root, sync, platform = {}) {
   let password = null;  // held in memory only while settings are unlocked
   let draft = null, base = 0, dirty = false, editing = null, message = "", newCode = null;
   const changed = () => platform.onChange?.();
+  const usage = usageCard(sync, () => render());
   const say = (m) => { message = m; };
   const guard = (f) => async (e) => {
     e?.preventDefault?.(); say("");
     const b = e?.submitter || e?.currentTarget; if (b?.tagName === "BUTTON") b.disabled = true;
-    try { await f(e); } catch (err) { say(err.message); }
+    let typed = [];
+    try { await f(e); } catch (err) {
+      say(err.message);
+      typed = [...root.querySelectorAll("input[id]")].map((i) => [i.id, i.value]); // don't make people retype a long code
+    }
     if (b) b.disabled = false; // the save bar outlives render()
     render();
+    for (const [id, v] of typed) { const i = root.querySelector("#" + id); if (i) i.value = v; }
   };
   const loadDraft = () => { draft = structuredClone(sync.state.doc); base = sync.state.version; dirty = false; editing = null; };
   const touch = () => { dirty = true; bar.hidden = false; };
@@ -75,9 +82,10 @@ export async function mountSettings(root, sync, platform = {}) {
   function locked() {
     const { doc } = sync.state;
     return [
+      usage.card(),
       card("Your list", doc.items.length ? h("ul", { className: "items" }, doc.items.map((i) => {
         const st = itemState(sync.state, i);
-        return h("li", {}, h("div", {}, h("strong", {}, i.name), h("small", {}, i.enabled ? summary(i) : "Off")), h("span", { className: "pill " + st }, i.enabled ? STATUS[st] : "Off"));
+        return h("li", {}, h("div", {}, h("strong", {}, i.name), h("small", {}, i.enabled ? summary(i) : "Off")), h("span", { className: "pill is-" + st }, i.enabled ? STATUS[st] : "Off"));
       })) : h("p", {}, "Nothing on your list yet.")),
       card("Change settings", h("form", { onsubmit: guard(async () => {
         const p = val("pw"); await sync.verify(p); await sync.pull();
@@ -108,7 +116,8 @@ export async function mountSettings(root, sync, platform = {}) {
         h("small", {}, i.schedules.length ? "Only during these times:" : "All the time. Add times to limit it."),
         i.schedules.map((s, n) => h("div", { className: "sched" },
           h("div", { className: "days" }, DAYS.map((d, k) => h("button", { type: "button", className: "day" + (s.days.includes(k) ? " on" : ""), "aria-pressed": String(s.days.includes(k)),
-            onclick: () => { s.days = s.days.includes(k) ? s.days.filter((x) => x !== k) : [...s.days, k].sort(); touch(); render(); } }, d))),
+            onclick: () => { if (s.days.length === 1 && s.days[0] === k) return; // no days would mean always on
+              s.days = s.days.includes(k) ? s.days.filter((x) => x !== k) : [...s.days, k].sort(); touch(); render(); } }, d))),
           h("input", { type: "time", value: s.start, "aria-label": "From", onchange: (e) => { s.start = e.target.value; touch(); } }), " to ",
           h("input", { type: "time", value: s.end, "aria-label": "Until", onchange: (e) => { s.end = e.target.value; touch(); } }),
           h("button", { type: "button", className: "btn ghost", onclick: () => { i.schedules.splice(n, 1); touch(); render(); } }, "Remove"))),
@@ -129,6 +138,7 @@ export async function mountSettings(root, sync, platform = {}) {
     return [
       newCode && card("Your sync code", h("p", {}, "Enter this on each of your other devices to share these settings."),
         h("code", { className: "code" }, newCode), h("button", { className: "btn ghost", onclick: () => { newCode = null; render(); } }, "Got it")),
+      usage.card(),
       card("Your list",
         h("ul", { className: "items" }, draft.items.map((i) => h("li", { className: editing === i.id ? "open" : "" },
           h("div", { className: "itemhead" },
@@ -155,6 +165,8 @@ export async function mountSettings(root, sync, platform = {}) {
         field("Question before unlocking", text(draft, "reflection", "Still want to open it?"))),
       card("Adult sites", check("Block adult sites", draft.adultProtection, (v) => { draft.adultProtection = v; }),
         h("p", { className: "hint" }, "Uses ScreenGuard's list of well-known sites. It can't catch every site, and it doesn't cover iPhone.")),
+      card("Sharing screen time", check("Combine screen time from all my devices", draft.syncUsage, (v) => { draft.syncUsage = v; }),
+        h("p", { className: "hint" }, "Sends each day's time per app and website to the sync server, so every device can show the total. Private windows are never counted. Turning this off deletes what was sent.")),
       card("Devices",
         h("p", {}, "To add a device, open ScreenGuard there and enter this sync code:"), h("code", { className: "code" }, codeText),
         h("ul", { className: "items" }, (sync.state.devices || []).map((d) => h("li", {},
@@ -188,6 +200,7 @@ export async function mountSettings(root, sync, platform = {}) {
 
   const refresh = async () => {
     if (!sync.connected || document.hidden) return;
+    usage.refresh();
     try { await sync.pull(); } catch (e) {
       if (e.code === "offline" || !sync.state.doc) return;
     }
@@ -196,7 +209,7 @@ export async function mountSettings(root, sync, platform = {}) {
     if (!dirty && !editing && !typing) render();
   };
   render();
-  refresh();
+  await refresh();
   setInterval(refresh, 15000);
   document.addEventListener("visibilitychange", refresh);
 }

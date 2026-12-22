@@ -24,6 +24,7 @@ export const DEFAULT_DOC = {
   message: "",
   reflection: "",
   adultProtection: false,
+  syncUsage: false, // send daily screen time to the server so devices can show each other's
 };
 
 const clampInt = (v, lo, hi, dflt) => {
@@ -80,6 +81,7 @@ export function normalize(raw) {
     message: String(d.message || "").slice(0, 300),
     reflection: String(d.reflection || "").slice(0, 300),
     adultProtection: d.adultProtection === true,
+    syncUsage: d.syncUsage === true,
   };
 }
 

@@ -109,5 +109,13 @@ export class Sync {
     });
     return r;
   }
+  /** totals: {name: seconds} for one of this device's days. Keeps the biggest 40 and folds the rest into "Other". */
+  reportUsage(day, kind, totals) {
+    const all = Object.entries(totals).map(([name, s]) => ({ kind, name, seconds: Math.round(s) })).filter((e) => e.seconds > 0).sort((a, b) => b.seconds - a.seconds);
+    const rest = all.slice(40).reduce((n, e) => n + e.seconds, 0);
+    return rpc("sg_report_usage", { p_code: this.state.code, p_device: this.state.deviceId, p_day: day,
+      p_entries: all.slice(0, 40).concat(rest ? { kind, name: "Other", seconds: rest } : []) });
+  }
+  async readUsage(fromDay) { return (await rpc("sg_read_usage", { p_code: this.state.code, p_from: fromDay })).rows; }
   async disconnect() { const { deviceId, rev } = this.state; this.state = { deviceId, rev: (rev || 0) + 1 }; await this.store.set(this.state); }
 }
