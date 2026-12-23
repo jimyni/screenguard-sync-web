@@ -1,3 +1,5 @@
+import { KINDS } from "./problems.js";
+
 // Rules shared by every ScreenGuard client. No DOM, no platform APIs.
 // windows/sync/core.py and supabase/schema.sql implement the same evaluate();
 // tests/vectors.json keeps them in agreement.
@@ -18,7 +20,7 @@ export const PRESETS = [
 export const DEFAULT_DOC = {
   schema: 1,
   items: [],
-  challenge: { type: "math", count: 3, difficulty: "easy" }, // type: math | none
+  challenge: { type: "math", count: 3, difficulty: "easy", kinds: Object.keys(KINDS) }, // type: math (solve problems) | none
   pauseSeconds: 5,
   unlockMinutes: 10,
   message: "",
@@ -35,6 +37,11 @@ const clampInt = (v, lo, hi, dflt) => {
 };
 const strings = (a) => [...new Set((Array.isArray(a) ? a : []).map((s) => String(s).trim()).filter(Boolean))];
 const isTime = (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+
+const kindsOf = (v) => { // none, or only unknown ones, means all
+  const known = Object.keys(KINDS), kept = known.filter((k) => Array.isArray(v) && v.includes(k));
+  return kept.length ? kept : known;
+};
 
 /** "https://www.Instagram.com/reels" -> "instagram.com"; "" when it isn't a domain. */
 export function cleanDomain(input) {
@@ -81,6 +88,34 @@ export function blockStrictly(doc, domain) {
   doc.items.push(item);
 }
 
+/** Websites from a pasted or saved list: one per line, or a hosts file or ad blocker list. */
+export function parseSites(text) {
+  const sites = new Set(), bad = new Set();
+  for (const line of String(text).split(/\r?\n/)) {
+    if (/^\s*!/.test(line)) continue; // a comment in ad blocker lists
+    for (const word of line.replace(/(^|\s)#.*/, "").split(/[\s,;]+/)) {
+      if (!word || /^[\d.:]+$/.test(word) || word === "localhost") continue; // the address column of a hosts file
+      const site = cleanDomain(word.replace(/^\|\|/, "").replace(/\^.*$/, "").replace(/^\*\./, ""));
+      site ? sites.add(site) : bad.add(word);
+    }
+  }
+  return { sites: [...sites], bad: [...bad] };
+}
+
+/** Adds websites as one group with the given mode. Ones already on the list keep their rules. Returns {added, had}. */
+export function importSites(doc, sites, mode, name = "Imported websites") {
+  const known = new Set(doc.items.flatMap((i) => i.domains)), added = sites.filter((s) => !known.has(s));
+  if (added.length) {
+    let group = doc.items.find((i) => i.name === name && i.mode === mode);
+    if (!group) doc.items.push(group = newItem({ name, mode }));
+    group.domains.push(...added);
+  }
+  return { added, had: sites.filter((s) => known.has(s)) };
+}
+
+/** which: "all", or the mode to export. */
+export const exportSites = (doc, which = "all") => [...new Set(doc.items.filter((i) => which === "all" || i.mode === which).flatMap((i) => i.domains))];
+
 /** Fills gaps and drops nonsense so an old or damaged document can't crash a client. */
 export function normalize(raw) {
   const d = raw && typeof raw === "object" ? raw : {};
@@ -107,6 +142,7 @@ export function normalize(raw) {
       type: c.type === "none" ? "none" : "math",
       count: clampInt(c.count, 1, 20, 3),
       difficulty: ["easy", "medium", "hard"].includes(c.difficulty) ? c.difficulty : "easy",
+      kinds: kindsOf(c.kinds),
     },
     pauseSeconds: clampInt(d.pauseSeconds, 0, 300, 5),
     unlockMinutes: clampInt(d.unlockMinutes, 1, 720, 10),
@@ -164,19 +200,4 @@ export const hostMatches = (host, domain) => host === domain || host.endsWith(".
 export function itemForHost(doc, host) {
   host = host.toLowerCase().replace(/^www\./, "");
   return doc.items.find((i) => i.domains.some((d) => hostMatches(host, d))) || null;
-}
-
-const rnd = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
-
-export function mathProblem(difficulty = "easy") {
-  const op = ["+", "−", "×"][rnd(0, 2)];
-  const R = {
-    easy: { add: [2, 20], a: [2, 9], b: [2, 5] },
-    medium: { add: [11, 99], a: [3, 12], b: [3, 12] },
-    hard: { add: [101, 899], a: [12, 39], b: [4, 12] },
-  }[difficulty] || { add: [2, 20], a: [2, 9], b: [2, 5] };
-  if (op === "×") { const a = rnd(...R.a), b = rnd(...R.b); return { text: `${a} × ${b}`, answer: a * b }; }
-  let a = rnd(...R.add), b = rnd(...R.add);
-  if (op === "−") { if (b > a) [a, b] = [b, a]; return { text: `${a} − ${b}`, answer: a - b }; }
-  return { text: `${a} + ${b}`, answer: a + b };
 }

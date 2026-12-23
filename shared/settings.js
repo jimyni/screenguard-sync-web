@@ -1,6 +1,7 @@
-import { PRESETS, DEFAULT_DOC, newItem, cleanDomain, itemState, moveSite, mergeInto, blockStrictly } from "./core.js";
+import { PRESETS, DEFAULT_DOC, newItem, cleanDomain, itemState, moveSite, mergeInto, blockStrictly, parseSites, importSites, exportSites } from "./core.js";
 import { h } from "./dom.js";
 import { usageCard } from "./dashboard.js";
+import { kindBoxes, practiceCard } from "./practice.js";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const STATUS = { open: "Open now", gate: "Needs unlocking", limit: "Daily limit reached", blocked: "Blocked now" };
@@ -11,10 +12,11 @@ const STATUS = { open: "Open now", gate: "Needs unlocking", limit: "Daily limit 
 export async function mountSettings(root, sync, platform = {}) {
   let password = null;  // held in memory only while settings are unlocked
   let draft = null, base = 0, dirty = false, editing = null, message = "", newCode = null;
-  const TABS = { blocking: "Blocking", dashboard: "Dashboard", protection: "Protection", devices: "Devices",
+  const TABS = { blocking: "Blocking", dashboard: "Dashboard", practice: "Practice", protection: "Advanced", devices: "Devices",
     ...(platform.extra && { extra: platform.extraTab }) };
   let tab = platform.startOnExtra ? "extra" : "blocking";
   const changed = () => platform.onChange?.();
+  const practice = practiceCard();
   const usage = usageCard(sync, () => render());
   const say = (m) => { message = m; };
   const guard = (f) => async (e) => {
@@ -101,10 +103,15 @@ export async function mountSettings(root, sync, platform = {}) {
     } }, h("input", { id, type: "text", placeholder, "aria-label": placeholder, autocapitalize: "none", autocomplete: "off", spellcheck: false }),
       h("button", { className: "btn ghost", type: "submit" }, button));
   };
+  const sitesOnly = platform.kind === "extension"; // apps are handled by ScreenGuard on Windows and the phones
+  const appCount = (i) => i.androidPackages.length + i.windowsExes.length;
+  const listed = (items) => sitesOnly ? items.filter((i) => i.domains.length || !appCount(i) || i.id === editing) : items;
+  const appsNote = (items) => { const n = items.length - listed(items).length; return n > 0 && h("p", { className: "hint" },
+    `${n === 1 ? "1 app is" : n + " apps are"} on your list too. You'll find ${n === 1 ? "it" : "them"} in ScreenGuard on your PC or phone.`); };
   const strict = (i) => i.mode === "block";
   const contents = (i) => {
     const sites = i.domains.length === 1 && i.domains[0] === i.name ? [] : i.domains;
-    const apps = i.androidPackages.length + i.windowsExes.length;
+    const apps = sitesOnly ? 0 : appCount(i);
     return [sites.slice(0, 4).join(", ") + (sites.length > 4 ? ` and ${sites.length - 4} more` : ""), apps ? (apps === 1 ? "1 app" : apps + " apps") : ""].filter(Boolean).join(" · ");
   };
 
@@ -125,7 +132,8 @@ export async function mountSettings(root, sync, platform = {}) {
     const setting = (label, on) => h("li", {}, h("div", {}, h("strong", {}, label)), h("span", { className: "pill" + (on ? " is-open" : "") }, on ? "On" : "Off"));
     if (tab === "extra") return extra();
     if (tab === "dashboard") return [usage.card()];
-    if (tab === "protection") return [card("Protection", h("ul", { className: "items" },
+    if (tab === "practice") return [practice];
+    if (tab === "protection") return [card("Advanced", h("ul", { className: "items" },
       setting("Block adult sites", doc.adultProtection), setting("Close strictly blocked sites instantly", doc.closeBlocked), setting("Block the extensions page", doc.blockExtensionsPage))), unlock];
     if (tab === "devices") return [card("Devices", h("ul", { className: "items" }, (sync.state.devices || []).map(deviceRow))), unlock];
     const list = (items, none) => items.length ? h("ul", { className: "items" }, items.map((i) => {
@@ -133,8 +141,8 @@ export async function mountSettings(root, sync, platform = {}) {
       return h("li", {}, h("div", {}, h("strong", {}, i.name), h("small", {}, summary(i))), h("span", { className: "pill is-" + (i.enabled ? st : "off") }, i.enabled ? STATUS[st] : "Off"));
     })) : h("p", { className: "hint" }, none);
     return [
-      card("Strictly blocked", list(doc.items.filter(strict), "Nothing here yet.")),
-      card("Solve to unlock", list(doc.items.filter((i) => !strict(i)), "Nothing here yet.")),
+      card("Strictly blocked", list(listed(doc.items).filter(strict), "Nothing here yet.")),
+      card("Solve to unlock", list(listed(doc.items).filter((i) => !strict(i)), "Nothing here yet."), appsNote(doc.items)),
       unlock,
     ];
   }
@@ -154,7 +162,7 @@ export async function mountSettings(root, sync, platform = {}) {
         } }), h("span", {}, a.label)))));
     }) }, "Choose from this phone's apps");
     const pickerHost = h("div");
-    const others = draft.items.filter((o) => o !== i);
+    const others = listed(draft.items).filter((o) => o !== i);
     return h("div", { className: "editor" },
       field("Group name", text(i, "name")),
       h("div", { className: "field" }, h("span", {}, "Websites in this group"),
@@ -180,13 +188,53 @@ export async function mountSettings(root, sync, platform = {}) {
           h("input", { type: "time", value: s.end, "aria-label": "Until", onchange: (e) => { s.end = e.target.value; touch(); } }),
           h("button", { type: "button", className: "btn ghost", onclick: () => { i.schedules.splice(n, 1); touch(); render(); } }, "Remove"))),
         h("button", { type: "button", className: "btn ghost", onclick: () => { i.schedules.push({ days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00" }); touch(); render(); } }, "Add times")),
-      h("details", {}, h("summary", {}, "Apps on each device"),
+      !sitesOnly && h("details", {}, h("summary", {}, "Apps on each device"),
         field("Android apps (package names)", lines("androidPackages", (s) => s.trim(), "com.instagram.android")), appBtn, pickerHost,
         field("Windows apps (.exe names)", lines("windowsExes", (s) => s.trim(), "Discord.exe")),
         field("iPhone app link", text(i, "iosUrl", "instagram://"), "Opens the app after you solve the problems on iPhone.")),
       h("div", { className: "row" },
         h("button", { type: "button", className: "btn ghost danger", onclick: () => { draft.items = draft.items.filter((x) => x !== i); editing = null; touch(); render(); } }, "Delete this group"),
         h("button", { type: "button", className: "btn ghost", onclick: () => { editing = null; render(); } }, "Done")));
+  }
+
+  const moving = { text: "", mode: "block", which: "all" }; // what's filled in under Import and Export
+  const plural = (n) => (n === 1 ? "1 website" : n + " websites");
+  const firstFew = (a) => a.slice(0, 5).join(", ") + (a.length > 5 ? ` and ${a.length - 5} more` : "");
+
+  function importList() {
+    const { sites, bad } = parseSites(moving.text);
+    if (!sites.length) throw new Error("No websites found. Put one on each line, like example.com.");
+    const next = structuredClone(draft), { added, had } = importSites(next, sites, moving.mode);
+    if (JSON.stringify(next).length > 190000) throw new Error("That list is too long to sync. Try a shorter one, up to about 8,000 websites.");
+    draft = next; moving.text = "";
+    if (added.length) touch();
+    say([added.length ? `Added ${plural(added.length)}. Press Save to start blocking.` : "Nothing new to add.",
+      had.length && `Already on your list, so left as they were: ${firstFew(had)}.`,
+      bad.length && `Skipped, because they aren't websites: ${firstFew(bad)}.`].filter(Boolean).join(" "));
+  }
+
+  function transfer() {
+    const file = h("input", { type: "file", accept: ".txt,.csv,.text,text/plain", hidden: true, onchange: guard(async () => { const f = file.files[0]; if (f) moving.text = await f.text(); }) });
+    const pick = (title, key, opts) => h("fieldset", { className: "field choice" }, h("legend", {}, title), h("div", { className: "options" }, Object.entries(opts).map(([v, l]) =>
+      h("label", { className: "option" }, h("input", { type: "radio", name: "moving-" + key, value: v, checked: moving[key] === v, onchange: () => { moving[key] = v; } }), h("span", {}, l)))));
+    const list = () => { const l = exportSites(draft, moving.which); if (!l.length) throw new Error("There are no websites to export there."); return l; };
+    return [
+      card("Import a block list",
+        h("label", { className: "field" }, h("span", {}, "Websites, one per line"),
+          h("textarea", { id: "import-text", rows: 6, value: moving.text, placeholder: "example.com\nexample.org", spellcheck: false, autocapitalize: "none", oninput: (e) => { moving.text = e.target.value; } })),
+        pick("Add them to", "mode", { block: "Strictly blocked", challenge: "Solve to unlock" }),
+        h("div", { className: "row" }, h("button", { className: "btn", id: "import", onclick: guard(async () => importList()) }, "Import"),
+          h("button", { className: "btn ghost", onclick: () => file.click() }, "Choose a file"), file)),
+      card("Export your block list",
+        h("p", { className: "hint" }, "Only the websites, one per line. Rules and passwords aren't included."),
+        pick("Which websites", "which", { all: "All", block: "Strictly blocked", challenge: "Solve to unlock" }),
+        h("div", { className: "row" },
+          platform.kind !== "android" && h("button", { className: "btn ghost", id: "export", onclick: guard(async () => { // Android's web view can't save files
+            const l = list(), url = URL.createObjectURL(new Blob([l.join("\n") + "\n"], { type: "text/plain" }));
+            h("a", { href: url, download: "screenguard-block-list.txt" }).click(); setTimeout(() => URL.revokeObjectURL(url), 10000); say(`Saved ${plural(l.length)} to your downloads.`);
+          }) }, "Download"),
+          h("button", { className: "btn ghost", id: "export-copy", onclick: guard(async () => { const l = list(); await navigator.clipboard.writeText(l.join("\n")); say(`Copied ${plural(l.length)}.`); }) }, "Copy"))),
+    ];
   }
 
   function unlocked() {
@@ -201,7 +249,18 @@ export async function mountSettings(root, sync, platform = {}) {
     const codeText = sync.state.code;
     if (tab === "extra") return extra();
     if (tab === "dashboard") return [usage.card()];
+    if (tab === "practice") return [practice];
     if (tab === "protection") return [
+      card("To unlock something",
+        choice("Challenge", draft.challenge, "type", { math: "Solve problems", none: "Just wait" }),
+        draft.challenge.type === "math" && kindBoxes("Kinds of problem", draft.challenge.kinds, (k) => { draft.challenge.kinds = k; touch(); }),
+        draft.challenge.type === "math" && choice("Difficulty", draft.challenge, "difficulty", { easy: ["Easy", "47 + 38"], medium: ["Medium", "14 × 6"], hard: ["Hard", "√196, 5!, log₂ 32"] }),
+        draft.challenge.type === "math" && field("How many problems", num(draft.challenge, "count", 1, 20)),
+        h("div", { className: "row" },
+          field("Pause first (seconds)", num(draft, "pauseSeconds", 0, 300)),
+          field("Minutes per unlock", num(draft, "unlockMinutes", 1, 720))),
+        field("Message while waiting", text(draft, "message", "Shown first. Leave blank for encouragement only")),
+        field("Question before unlocking", text(draft, "reflection", "Still want to open it?"))),
       card("Adult sites", check("Block adult sites", draft.adultProtection, (v) => { draft.adultProtection = v; }),
         h("p", { className: "hint" }, "Uses ScreenGuard's list of well-known sites. It can't catch every site, and it doesn't cover iPhone.")),
       card("Extensions page", check("Block the browser's extensions page", draft.blockExtensionsPage, (v) => { draft.blockExtensionsPage = v; }),
@@ -227,13 +286,13 @@ export async function mountSettings(root, sync, platform = {}) {
         h("code", { className: "code" }, newCode), h("button", { className: "btn ghost", onclick: () => { newCode = null; render(); } }, "Got it")),
       card("Strictly blocked",
         h("p", { className: "hint" }, "These can't be opened at all."),
-        rows(draft.items.filter(strict)),
+        rows(listed(draft.items).filter(strict)),
         siteForm("strict-site", "Block a website, e.g. example.com", "Block", (d) => blockStrictly(draft, d)),
         check("Close strictly blocked sites instantly", draft.closeBlocked, (v) => { draft.closeBlocked = v; }),
         h("p", { className: "hint" }, "In browsers with the extension: closes the tab instead of showing the block screen. This includes adult sites if you block those.")),
       card("Solve to unlock",
-        h("p", { className: "hint" }, "Each group has its own rules. Press Edit to add more websites to one."),
-        rows(draft.items.filter((i) => !strict(i))),
+        h("p", { className: "hint" }, "Each group has its own rules. Press Edit to add more websites to one. The problems and countdown are under Advanced."),
+        rows(listed(draft.items).filter((i) => !strict(i))), appsNote(draft.items),
         h("div", { className: "chips" }, PRESETS.filter((p) => !has(p)).map((p) => h("button", { className: "chip", onclick: () => {
           const i = newItem({ ...structuredClone(p), domains: [] }); draft.items.push(i);
           p.domains.forEach((d) => { if (!draft.items.some((o) => o.domains.includes(d))) i.domains.push(d); }); // a site already in a group stays there
@@ -243,16 +302,8 @@ export async function mountSettings(root, sync, platform = {}) {
           if (had) { editing = had.id; return; }
           const i = newItem({ name: d, domains: [d] }); draft.items.push(i); editing = i.id;
         }),
-        h("button", { className: "btn ghost", onclick: () => { const i = newItem({ name: "New app" }); draft.items.push(i); editing = i.id; touch(); render(); } }, "Add an app")),
-      card("To unlock something",
-        choice("Challenge", draft.challenge, "type", { math: "Math problems", none: "Just wait" }),
-        draft.challenge.type === "math" && choice("Difficulty", draft.challenge, "difficulty", { easy: ["Easy", "7 + 12"], medium: ["Medium", "64 − 27"], hard: ["Hard", "23 × 8"] }),
-        draft.challenge.type === "math" && field("How many problems", num(draft.challenge, "count", 1, 20)),
-        h("div", { className: "row" },
-          field("Pause first (seconds)", num(draft, "pauseSeconds", 0, 300)),
-          field("Minutes per unlock", num(draft, "unlockMinutes", 1, 720))),
-        field("Message while waiting", text(draft, "message", "Leave blank for a random quote")),
-        field("Question before unlocking", text(draft, "reflection", "Still want to open it?"))),
+        !sitesOnly && h("button", { className: "btn ghost", onclick: () => { const i = newItem({ name: "New app" }); draft.items.push(i); editing = i.id; touch(); render(); } }, "Add an app")),
+      ...transfer(),
     ];
   }
 
@@ -286,7 +337,7 @@ export async function mountSettings(root, sync, platform = {}) {
     if (password && !dirty && !editing) loadDraft();
     const typing = root.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)
       || [...root.querySelectorAll("input[id]")].some((i) => i.value); // a half-typed password must survive
-    if (!dirty && !editing && !typing) render();
+    if (!dirty && !editing && !typing && tab !== "practice") render();
   };
   render();
   await refresh();

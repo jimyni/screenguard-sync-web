@@ -1,16 +1,10 @@
-import { mathProblem, itemState } from "./core.js";
+import { itemState } from "./core.js";
 import { h } from "./dom.js";
-
-const QUOTES = [
-  "What you focus on expands. Choose wisely.",
-  "The urge passes in about 90 seconds. You can outlast it.",
-  "You've already been here. What are you actually looking for?",
-  "Great things are built one uninterrupted hour at a time.",
-  "Is this moving you closer to who you want to be?",
-];
+import { countdownLines, makeProblem, praise } from "./problems.js";
+import { problemView } from "./problem-view.js";
 
 /**
- * Pause -> math -> unlock.
+ * Pause -> problems -> unlock.
  * leave(): go away from the blocked thing. proceed(item): open it.
  * manualOpen: end on an "Open" button instead of going straight there (iPhone needs a tap).
  */
@@ -20,8 +14,13 @@ export async function mountGate(root, { sync, itemId, fixedBlock, label, leave, 
   root.replaceChildren(h("main", { className: "gate" },
     h("div", { className: "wordmark" }, "ScreenGuard"),
     h("div", { className: "orb", "aria-hidden": "true" }), title, body,
-    h("button", { className: "btn ghost", id: "leave", onclick: leave }, "Not now")));
-  const show = (...k) => body.replaceChildren(...k.flat().filter(Boolean));
+    h("button", { className: "btn ghost", id: "leave", onclick: (e) => {
+      if (!trying || manualOpen) return leave();
+      show(h("p", { className: "gate-quote" }, "Good call.")); trying = false; gone = true; e.target.hidden = true;
+      setTimeout(leave, 900);
+    } }, "Not now")));
+  let trying = false, gone = false; // gone: they chose not to, so nothing may take the screen back
+  const show = (...k) => gone || body.replaceChildren(...k.flat().filter(Boolean));
   const note = (t) => h("p", { className: "gate-note" }, t);
 
   if (fixedBlock) return show(note(fixedBlock));
@@ -44,37 +43,36 @@ export async function mountGate(root, { sync, itemId, fixedBlock, label, leave, 
   if (state === "limit") return show(note(`You've used all ${item.opensPerDay} unlocks for today, across all your devices.`));
   if (offline) return show(note("You need an internet connection to unlock this."));
 
+  trying = true;
   const used = sync.state.opens?.[item.id] || 0;
   const usage = note(item.opensPerDay ? `${used} of ${item.opensPerDay} unlocks used today` : `${used} unlock${used === 1 ? "" : "s"} today`);
 
   if (doc.pauseSeconds > 0) {
     await new Promise((done) => {
       let left = doc.pauseSeconds;
+      const lines = countdownLines(doc.message, used), quote = h("p", { className: "gate-quote coach" }, lines[0]);
       const num = h("div", { className: "countdown", role: "timer" }, String(left));
-      show(h("p", { className: "gate-quote" }, doc.message || QUOTES[Math.floor(Math.random() * QUOTES.length)]), num, usage);
+      show(quote, num, usage);
+      let shown = 0;
       const t = setInterval(() => {
         if (document.hidden) return; // waiting only counts while you're looking at it
         num.textContent = String(--left);
+        if (++shown % 5 === 0 && left > 1) quote.textContent = lines[(shown / 5) % lines.length];
         if (left <= 0) { clearInterval(t); done(); }
       }, 1000);
     });
   }
 
   const total = doc.challenge.type === "math" ? doc.challenge.count : 0;
-  let wrong = false;
+  let said = "";
   for (let solved = 0; solved < total;) {
-    const p = mathProblem(doc.challenge.difficulty);
-    const ok = await new Promise((done) => {
-      const input = h("input", { className: "answer", id: "answer", inputMode: "numeric", autocomplete: "off", "aria-label": "Answer to " + p.text, required: true });
-      show(
-        h("p", { className: "gate-note", id: "progress" }, `Problem ${solved + 1} of ${total}`),
-        h("form", { onsubmit: (e) => { e.preventDefault(); done(input.value.trim() !== "" && Number(input.value) === p.answer); } },
-          h("div", { className: "problem", id: "problem" }, p.text + " ="), input, h("button", { className: "btn", type: "submit" }, "Check")),
-        h("p", { className: "gate-error", role: "alert" }, wrong ? "Not quite. Here's a new one." : ""));
-      input.focus();
+    const right = await new Promise((done) => {
+      const view = problemView(makeProblem(doc.challenge.difficulty, doc.challenge.kinds), done);
+      show(h("p", { className: "gate-note", id: "progress" }, `Problem ${solved + 1} of ${total}`), view, said);
+      view.start();
     });
-    wrong = !ok;
-    if (ok) solved++;
+    if (right) solved++;
+    said = h("p", { className: right ? "gate-praise" : "gate-error", role: "alert" }, right ? praise(total - solved) : "Not quite. Here's a new one.");
   }
 
   const go = h("button", { className: "btn", id: "unlock" }, `Unlock for ${item.unlockMinutes || doc.unlockMinutes} min`);
