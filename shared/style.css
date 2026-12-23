@@ -24,6 +24,11 @@ input[type=time] { width:auto; } input[type=checkbox] { width:20px; height:20px;
 .editor { padding:16px 0 6px; } .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
 .chip, .day { min-height:36px; padding:5px 13px; font:inherit; font-size:14px; color:var(--text); background:transparent; border:1px solid #3A3A42; border-radius:99px; cursor:pointer; }
 .day { padding:5px 9px; } .day.on { background:#F2F2F5; color:#0A0A0C; } .days { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; }
+.choice { border:0; padding:0; } .choice legend { padding:0; font-weight:500; margin-bottom:5px; } .options { display:flex; flex-wrap:wrap; gap:8px; }
+.option { flex:1 1 130px; display:flex; gap:10px; align-items:flex-start; padding:11px 13px; border:1px solid #3A3A42; border-radius:10px; cursor:pointer; } .option:hover { border-color:#6A6A76; }
+.option:has(:checked) { border-color:#F2F2F5; background:#1E1E23; } .option input[type=radio] { width:18px; min-height:18px; height:18px; margin:2px 0 0; padding:0; accent-color:#fff; flex:none; } .option small { margin-top:2px; }
+.sites { list-style:none; display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; padding:0; } .sites li { display:flex; align-items:center; padding-left:12px; background:#24242A; border-radius:99px; font-size:14px; overflow-wrap:anywhere; }
+.sites button { width:34px; height:34px; font:inherit; font-size:18px; color:var(--dim); background:none; border:0; border-radius:99px; cursor:pointer; } .sites button:hover { color:var(--text); }
 .sched { padding:10px 0; } .check { display:flex; gap:10px; align-items:center; padding:6px 0; } details { margin-bottom:14px; } summary { cursor:pointer; padding:8px 0; }
 .applist { max-height:280px; overflow:auto; border:1px solid var(--line); border-radius:9px; padding:8px 12px; margin:8px 0 14px; }
 .code { display:block; font:600 17px/1.5 ui-monospace,Consolas,monospace; padding:12px; margin:0 0 12px; background:#0E0E11; border:1px solid var(--line); border-radius:9px; overflow-wrap:anywhere; user-select:all; -webkit-user-select:all; }

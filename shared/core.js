@@ -51,6 +51,36 @@ export const newItem = (over = {}) => ({
   schedules: [], opensPerDay: 0, unlockMinutes: null, ...over,
 });
 
+/**
+ * Moves a website into `target`, out of whatever group had it, so a site never follows two sets of rules.
+ * A group that is only about that site (one site, or an untouched preset) brings its apps along.
+ */
+export function moveSite(doc, domain, target) {
+  if (target.domains.includes(domain)) return;
+  const from = doc.items.find((i) => i !== target && i.domains.includes(domain));
+  const preset = from && PRESETS.find((p) => p.id === from.id);
+  if (from && from.domains.every((d) => d === domain || (preset?.domains.includes(domain) && preset.domains.includes(d)))) return mergeInto(doc, from, target);
+  if (from) from.domains = from.domains.filter((d) => d !== domain);
+  target.domains.push(domain);
+}
+
+/** Everything in `from` now follows the rules of `target`. */
+export function mergeInto(doc, from, target) {
+  for (const k of ["domains", "androidPackages", "windowsExes"]) target[k] = [...new Set([...target[k], ...from[k]])];
+  target.iosUrl ||= from.iosUrl;
+  doc.items = doc.items.filter((i) => i !== from);
+}
+
+/** Puts a website on the strict list, keeping the entry it already had when that entry is only about this site. */
+export function blockStrictly(doc, domain) {
+  const own = doc.items.find((i) => i.domains.includes(domain));
+  if (own?.mode === "block") return void (own.enabled = true);
+  const item = newItem({ name: domain, mode: "block" });
+  moveSite(doc, domain, item);
+  if (own && !doc.items.includes(own)) return void doc.items.push({ ...own, mode: "block", enabled: true });
+  doc.items.push(item);
+}
+
 /** Fills gaps and drops nonsense so an old or damaged document can't crash a client. */
 export function normalize(raw) {
   const d = raw && typeof raw === "object" ? raw : {};

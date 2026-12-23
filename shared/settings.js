@@ -1,4 +1,4 @@
-import { PRESETS, DEFAULT_DOC, newItem, cleanDomain, itemState } from "./core.js";
+import { PRESETS, DEFAULT_DOC, newItem, cleanDomain, itemState, moveSite, mergeInto, blockStrictly } from "./core.js";
 import { h } from "./dom.js";
 import { usageCard } from "./dashboard.js";
 
@@ -37,8 +37,16 @@ export async function mountSettings(root, sync, platform = {}) {
     type: "number", min, max, value: obj[key] ?? "", placeholder: blank || "",
     oninput: (e) => { obj[key] = e.target.value === "" ? null : Number(e.target.value); touch(); } });
   const text = (obj, key, ph) => h("input", { type: "text", value: obj[key], placeholder: ph || "", maxLength: 300, oninput: (e) => { obj[key] = e.target.value; touch(); } });
-  const select = (obj, key, opts) => h("select", { onchange: (e) => { obj[key] = e.target.value; touch(); render(); } },
-    Object.entries(opts).map(([v, l]) => h("option", { value: v, selected: obj[key] === v }, l)));
+  /** Multiple choice. opts: { value: label } or { value: [label, explanation] } */
+  const choice = (title, obj, key, opts) => {
+    const name = key + (obj.id || "");
+    return h("fieldset", { className: "field choice" }, h("legend", {}, title), h("div", { className: "options" }, Object.entries(opts).map(([v, l]) => {
+      const [label, about] = [l].flat();
+      return h("label", { className: "option" }, h("input", { type: "radio", name, value: v, checked: obj[key] === v,
+        onchange: () => { obj[key] = v; touch(); render(); root.querySelector(`input[name="${name}"]:checked`)?.focus(); } }),
+        h("span", {}, label, about && h("small", {}, about)));
+    })));
+  };
   const check = (label, on, set) => h("label", { className: "check" }, h("input", { type: "checkbox", checked: on, onchange: (e) => { set(e.target.checked); touch(); } }), h("span", {}, label));
   const pw = (id, label, ac) => field(label, h("input", { type: "password", id, required: true, minLength: 4, autocomplete: ac }));
   const val = (id) => root.querySelector("#" + id).value;
@@ -48,6 +56,7 @@ export async function mountSettings(root, sync, platform = {}) {
     h("span", {}, "Unsaved changes"),
     h("button", { className: "btn ghost", onclick: () => { loadDraft(); say(""); render(); } }, "Discard"),
     h("button", { className: "btn", id: "save", onclick: guard(async () => {
+      for (const [id, add] of Object.entries(adders)) if (root.querySelector("#" + id)?.value.trim()) add(val(id)); // typed, but Add not pressed
       try { await sync.save(password, draft, base); } catch (e) {
         if (e.code !== "conflict") throw e;
         loadDraft(); changed();
@@ -76,8 +85,31 @@ export async function mountSettings(root, sync, platform = {}) {
     ];
   }
 
+  /** Text boxes for adding websites: { id: (text) => void }. Filled in as the page is drawn. */
+  let adders = {}, drawn = null;
+  const siteForm = (id, placeholder, button, add) => {
+    adders[id] = (typed) => {
+      const sites = typed.split(/[\s,]+/).filter(Boolean).map((s) => cleanDomain(s) || s);
+      const bad = sites.find((s) => !cleanDomain(s));
+      if (bad || !sites.length) throw new Error(bad ? `"${bad}" isn't a website. Enter one like example.com.` : "Enter a website like example.com.");
+      sites.forEach(add); touch(); root.querySelector("#" + id).value = "";
+    };
+    return h("form", { className: "row", onsubmit: (e) => {
+      e.preventDefault(); say("");
+      try { adders[id](val(id)); } catch (err) { say(err.message); }
+      render(); root.querySelector("#" + id)?.focus();
+    } }, h("input", { id, type: "text", placeholder, "aria-label": placeholder, autocapitalize: "none", autocomplete: "off", spellcheck: false }),
+      h("button", { className: "btn ghost", type: "submit" }, button));
+  };
+  const strict = (i) => i.mode === "block";
+  const contents = (i) => {
+    const sites = i.domains.length === 1 && i.domains[0] === i.name ? [] : i.domains;
+    const apps = i.androidPackages.length + i.windowsExes.length;
+    return [sites.slice(0, 4).join(", ") + (sites.length > 4 ? ` and ${sites.length - 4} more` : ""), apps ? (apps === 1 ? "1 app" : apps + " apps") : ""].filter(Boolean).join(" · ");
+  };
+
   const summary = (i) => [
-    i.mode === "block" ? "Always blocked" : "Solve to unlock",
+    contents(i),
     i.schedules.length ? "on schedule" : null,
     i.mode !== "block" && i.opensPerDay ? `${sync.state.opens?.[i.id] || 0}/${i.opensPerDay} unlocks today` : null,
   ].filter(Boolean).join(" · ");
@@ -94,13 +126,15 @@ export async function mountSettings(root, sync, platform = {}) {
     if (tab === "extra") return extra();
     if (tab === "dashboard") return [usage.card()];
     if (tab === "protection") return [card("Protection", h("ul", { className: "items" },
-      setting("Block adult sites", doc.adultProtection), setting("Close fully blocked sites instantly", doc.closeBlocked), setting("Block the extensions page", doc.blockExtensionsPage))), unlock];
+      setting("Block adult sites", doc.adultProtection), setting("Close strictly blocked sites instantly", doc.closeBlocked), setting("Block the extensions page", doc.blockExtensionsPage))), unlock];
     if (tab === "devices") return [card("Devices", h("ul", { className: "items" }, (sync.state.devices || []).map(deviceRow))), unlock];
+    const list = (items, none) => items.length ? h("ul", { className: "items" }, items.map((i) => {
+      const st = itemState(sync.state, i);
+      return h("li", {}, h("div", {}, h("strong", {}, i.name), h("small", {}, summary(i))), h("span", { className: "pill is-" + (i.enabled ? st : "off") }, i.enabled ? STATUS[st] : "Off"));
+    })) : h("p", { className: "hint" }, none);
     return [
-      card("Your list", doc.items.length ? h("ul", { className: "items" }, doc.items.map((i) => {
-        const st = itemState(sync.state, i);
-        return h("li", {}, h("div", {}, h("strong", {}, i.name), h("small", {}, i.enabled ? summary(i) : "Off")), h("span", { className: "pill is-" + st }, i.enabled ? STATUS[st] : "Off"));
-      })) : h("p", {}, "Nothing on your list yet.")),
+      card("Strictly blocked", list(doc.items.filter(strict), "Nothing here yet.")),
+      card("Solve to unlock", list(doc.items.filter((i) => !strict(i)), "Nothing here yet.")),
       unlock,
     ];
   }
@@ -120,13 +154,22 @@ export async function mountSettings(root, sync, platform = {}) {
         } }), h("span", {}, a.label)))));
     }) }, "Choose from this phone's apps");
     const pickerHost = h("div");
+    const others = draft.items.filter((o) => o !== i);
     return h("div", { className: "editor" },
-      field("Name", text(i, "name")),
-      field("What happens", select(i, "mode", { challenge: "Solve problems to unlock", block: "Fully blocked" })),
+      field("Group name", text(i, "name")),
+      h("div", { className: "field" }, h("span", {}, "Websites in this group"),
+        i.domains.length > 0 && h("ul", { className: "sites" }, i.domains.map((d) => h("li", {}, d,
+          h("button", { type: "button", "aria-label": "Remove " + d, title: "Remove", onclick: () => { i.domains = i.domains.filter((x) => x !== d); touch(); render(); } }, "×")))),
+        siteForm("group-site", "Add a website, e.g. example.com", "Add to group", (d) => moveSite(draft, d, i)),
+        others.length > 0 && h("details", {}, h("summary", {}, "Move something from your list into this group"),
+          h("div", { className: "chips" }, others.map((o) => h("button", { type: "button", className: "chip", onclick: () => {
+            mergeInto(draft, o, i); touch(); say(`${o.name} now follows the rules of ${i.name}. Nothing changes until you save.`); render();
+          } }, "+ " + o.name)))),
+        !strict(i) && h("small", {}, "Everything in a group follows the same rules, unlocks together and shares the same daily unlocks.")),
+      choice("What happens", i, "mode", { challenge: ["Solve to unlock", "Wait and solve problems, then it opens for a while."], block: ["Strictly blocked", "It can't be opened at all."] }),
       i.mode !== "block" && h("div", { className: "row" },
         field("Unlocks per day", num(i, "opensPerDay", 0, 999), "0 = no limit. Shared by all devices."),
         field("Minutes per unlock", num(i, "unlockMinutes", 1, 720, String(draft.unlockMinutes)), "Blank = your default")),
-      field("Websites", lines("domains", cleanDomain, "instagram.com")),
       h("div", { className: "field" }, h("span", {}, "When"),
         h("small", {}, i.schedules.length ? "Only during these times:" : "All the time. Add times to limit it."),
         i.schedules.map((s, n) => h("div", { className: "sched" },
@@ -142,21 +185,25 @@ export async function mountSettings(root, sync, platform = {}) {
         field("Windows apps (.exe names)", lines("windowsExes", (s) => s.trim(), "Discord.exe")),
         field("iPhone app link", text(i, "iosUrl", "instagram://"), "Opens the app after you solve the problems on iPhone.")),
       h("div", { className: "row" },
-        h("button", { type: "button", className: "btn ghost danger", onclick: () => { draft.items = draft.items.filter((x) => x !== i); editing = null; touch(); render(); } }, "Remove from list"),
+        h("button", { type: "button", className: "btn ghost danger", onclick: () => { draft.items = draft.items.filter((x) => x !== i); editing = null; touch(); render(); } }, "Delete this group"),
         h("button", { type: "button", className: "btn ghost", onclick: () => { editing = null; render(); } }, "Done")));
   }
 
   function unlocked() {
     const has = (p) => draft.items.some((i) => i.id === p.id);
-    const add = (over) => { const i = newItem(over); draft.items.push(i); editing = i.id; touch(); render(); };
+    const row = (i) => h("li", { className: editing === i.id ? "open" : "" },
+      h("div", { className: "itemhead" },
+        h("input", { type: "checkbox", checked: i.enabled, "aria-label": i.name + " on", onchange: (e) => { i.enabled = e.target.checked; touch(); } }),
+        h("div", {}, h("strong", {}, i.name || "New group"), h("small", {}, summary(i))),
+        h("button", { className: "btn ghost", onclick: () => { editing = editing === i.id ? null : i.id; render(); } }, editing === i.id ? "Close" : "Edit")),
+      editing === i.id && itemEditor(i));
+    const rows = (items) => items.length > 0 && h("ul", { className: "items" }, items.map(row));
     const codeText = sync.state.code;
     if (tab === "extra") return extra();
     if (tab === "dashboard") return [usage.card()];
     if (tab === "protection") return [
       card("Adult sites", check("Block adult sites", draft.adultProtection, (v) => { draft.adultProtection = v; }),
         h("p", { className: "hint" }, "Uses ScreenGuard's list of well-known sites. It can't catch every site, and it doesn't cover iPhone.")),
-      card("Fully blocked sites", check("Close fully blocked sites instantly", draft.closeBlocked, (v) => { draft.closeBlocked = v; }),
-        h("p", { className: "hint" }, "In browsers with the extension: closes the tab when you open a fully blocked or adult site, instead of showing the block screen. Sites you can unlock with problems still show it.")),
       card("Extensions page", check("Block the browser's extensions page", draft.blockExtensionsPage, (v) => { draft.blockExtensionsPage = v; }),
         h("p", { className: "hint" }, "Keeps you from switching ScreenGuard off on the browser's extensions page. To change or update extensions, turn this off first. It can't stop someone removing ScreenGuard from its toolbar icon's menu.")),
     ];
@@ -178,25 +225,29 @@ export async function mountSettings(root, sync, platform = {}) {
     return [
       newCode && card("Your sync code", h("p", {}, "Enter this on each of your other devices to share these settings."),
         h("code", { className: "code" }, newCode), h("button", { className: "btn ghost", onclick: () => { newCode = null; render(); } }, "Got it")),
-      card("Your list",
-        h("ul", { className: "items" }, draft.items.map((i) => h("li", { className: editing === i.id ? "open" : "" },
-          h("div", { className: "itemhead" },
-            h("input", { type: "checkbox", checked: i.enabled, "aria-label": i.name + " on", onchange: (e) => { i.enabled = e.target.checked; touch(); } }),
-            h("div", {}, h("strong", {}, i.name || "New item"), h("small", {}, summary(i))),
-            h("button", { className: "btn ghost", onclick: () => { editing = editing === i.id ? null : i.id; render(); } }, editing === i.id ? "Close" : "Edit")),
-          editing === i.id && itemEditor(i)))),
-        h("div", { className: "chips" }, PRESETS.filter((p) => !has(p)).map((p) => h("button", { className: "chip", onclick: () => { draft.items.push(newItem({ ...structuredClone(p) })); touch(); render(); } }, "+ " + p.name))),
-        h("form", { className: "row", onsubmit: (e) => {
-          e.preventDefault(); const d = cleanDomain(val("site"));
-          if (!d) { say("Enter a website like example.com."); return render(); }
-          say(""); add({ name: d, domains: [d] });
-        } }, h("input", { id: "site", type: "text", placeholder: "Another website, e.g. example.com", "aria-label": "Website", autocapitalize: "none" }), h("button", { className: "btn ghost", type: "submit" }, "Add website")),
-        h("button", { className: "btn ghost", onclick: () => add({ name: "New app" }) }, "Add an app")),
+      card("Strictly blocked",
+        h("p", { className: "hint" }, "These can't be opened at all."),
+        rows(draft.items.filter(strict)),
+        siteForm("strict-site", "Block a website, e.g. example.com", "Block", (d) => blockStrictly(draft, d)),
+        check("Close strictly blocked sites instantly", draft.closeBlocked, (v) => { draft.closeBlocked = v; }),
+        h("p", { className: "hint" }, "In browsers with the extension: closes the tab instead of showing the block screen. This includes adult sites if you block those.")),
+      card("Solve to unlock",
+        h("p", { className: "hint" }, "Each group has its own rules. Press Edit to add more websites to one."),
+        rows(draft.items.filter((i) => !strict(i))),
+        h("div", { className: "chips" }, PRESETS.filter((p) => !has(p)).map((p) => h("button", { className: "chip", onclick: () => {
+          const i = newItem({ ...structuredClone(p), domains: [] }); draft.items.push(i);
+          p.domains.forEach((d) => { if (!draft.items.some((o) => o.domains.includes(d))) i.domains.push(d); }); // a site already in a group stays there
+          touch(); render(); } }, "+ " + p.name))),
+        siteForm("site", "New group for a website, e.g. example.com", "Add group", (d) => {
+          const had = draft.items.find((i) => i.domains.includes(d));
+          if (had) { editing = had.id; return; }
+          const i = newItem({ name: d, domains: [d] }); draft.items.push(i); editing = i.id;
+        }),
+        h("button", { className: "btn ghost", onclick: () => { const i = newItem({ name: "New app" }); draft.items.push(i); editing = i.id; touch(); render(); } }, "Add an app")),
       card("To unlock something",
-        field("Challenge", select(draft.challenge, "type", { math: "Math problems", none: "Just wait" })),
-        draft.challenge.type === "math" && h("div", { className: "row" },
-          field("How many problems", num(draft.challenge, "count", 1, 20)),
-          field("Difficulty", select(draft.challenge, "difficulty", { easy: "Easy: 7 + 12", medium: "Medium: 64 − 27", hard: "Hard: 23 × 8" }))),
+        choice("Challenge", draft.challenge, "type", { math: "Math problems", none: "Just wait" }),
+        draft.challenge.type === "math" && choice("Difficulty", draft.challenge, "difficulty", { easy: ["Easy", "7 + 12"], medium: ["Medium", "64 − 27"], hard: ["Hard", "23 × 8"] }),
+        draft.challenge.type === "math" && field("How many problems", num(draft.challenge, "count", 1, 20)),
         h("div", { className: "row" },
           field("Pause first (seconds)", num(draft, "pauseSeconds", 0, 300)),
           field("Minutes per unlock", num(draft, "unlockMinutes", 1, 720))),
@@ -207,6 +258,8 @@ export async function mountSettings(root, sync, platform = {}) {
 
   function render() {
     const y = scrollY;
+    const half = Object.keys(adders).filter((id) => id !== "group-site" || drawn === editing).map((id) => [id, root.querySelector("#" + id)?.value]); // websites typed but not added
+    adders = {}; drawn = editing;
     bar.hidden = !(password && dirty);
     root.replaceChildren(h("div", { className: "app" },
       h("header", {}, h("div", { className: "brand" }, "ScreenGuard"),
@@ -220,6 +273,7 @@ export async function mountSettings(root, sync, platform = {}) {
         onclick: () => { tab = id; say(""); render(); scrollTo(0, 0); root.querySelector("#tab-" + id).focus(); } }, label))),
       ...(!sync.connected ? welcome() : password ? unlocked() : locked()).filter(Boolean),
       bar));
+    for (const [id, v] of half) { const box = v && root.querySelector("#" + id); if (box) box.value = v; }
     scrollTo(0, y);
   }
 
