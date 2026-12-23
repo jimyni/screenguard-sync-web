@@ -4,4 +4,4 @@ import { iphoneSetup } from "./iphone.js";
 
 const sync = makeSync();
 await sync.load();
-mountSettings(document.getElementById("root"), sync, { kind: "web", extra: iphoneSetup });
+mountSettings(document.getElementById("root"), sync, { kind: "web", extra: iphoneSetup, extraTab: "iPhone" });

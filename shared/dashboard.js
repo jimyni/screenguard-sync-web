@@ -22,7 +22,7 @@ export function usageCard(sync, rerender) {
 
   function card() {
     const box = (...k) => h("section", { className: "card usage" }, h("h2", {}, "Screen time on all devices"), ...k);
-    if (!sync.state.doc.syncUsage) return box(h("p", { className: "hint" }, 'Off. To see all your devices together, unlock settings and turn on "Combine screen time from all my devices".'));
+    if (!sync.state.doc.syncUsage) return box(h("p", { className: "hint" }, 'Off. To see all your devices together, unlock settings and turn on "Combine screen time from all my devices" under Devices.'));
     if (!rows) return box(h("p", { className: "hint" }, error || "Loading…"));
     const days = lastDays(span), today = days.at(-1);
     const day = days.includes(picked) ? picked : today;

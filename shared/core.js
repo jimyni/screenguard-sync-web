@@ -24,6 +24,8 @@ export const DEFAULT_DOC = {
   message: "",
   reflection: "",
   adultProtection: false,
+  closeBlocked: false, // browser extension: close tabs on fully blocked sites instead of showing the gate
+  blockExtensionsPage: false, // browser extension: keep people off chrome://extensions
   syncUsage: false, // send daily screen time to the server so devices can show each other's
 };
 
@@ -81,6 +83,8 @@ export function normalize(raw) {
     message: String(d.message || "").slice(0, 300),
     reflection: String(d.reflection || "").slice(0, 300),
     adultProtection: d.adultProtection === true,
+    closeBlocked: d.closeBlocked === true,
+    blockExtensionsPage: d.blockExtensionsPage === true,
     syncUsage: d.syncUsage === true,
   };
 }

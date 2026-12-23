@@ -6,11 +6,14 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const STATUS = { open: "Open now", gate: "Needs unlocking", limit: "Daily limit reached", blocked: "Blocked now" };
 
 /**
- * platform: { kind, onChange?(), listApps?(): Promise<[{pkg,label}]>, extra?(ctx): Node|null, importDoc?(): Promise<doc|null> }
+ * platform: { kind, onChange?(), listApps?(): Promise<[{pkg,label}]>, extra?(ctx): Node|null, extraTab?, startOnExtra?, importDoc?(): Promise<doc|null> }
  */
 export async function mountSettings(root, sync, platform = {}) {
   let password = null;  // held in memory only while settings are unlocked
   let draft = null, base = 0, dirty = false, editing = null, message = "", newCode = null;
+  const TABS = { blocking: "Blocking", dashboard: "Dashboard", protection: "Protection", devices: "Devices",
+    ...(platform.extra && { extra: platform.extraTab }) };
+  let tab = platform.startOnExtra ? "extra" : "blocking";
   const changed = () => platform.onChange?.();
   const usage = usageCard(sync, () => render());
   const say = (m) => { message = m; };
@@ -79,20 +82,32 @@ export async function mountSettings(root, sync, platform = {}) {
     i.mode !== "block" && i.opensPerDay ? `${sync.state.opens?.[i.id] || 0}/${i.opensPerDay} unlocks today` : null,
   ].filter(Boolean).join(" · ");
 
+  const extra = () => [platform.extra?.({ sync, rerender: render })];
+
   function locked() {
     const { doc } = sync.state;
+    const unlock = card("Change settings", h("form", { onsubmit: guard(async () => {
+      const p = val("pw"); await sync.verify(p); await sync.pull();
+      password = p; loadDraft(); changed();
+    }) }, pw("pw", "Password", "current-password"), h("button", { className: "btn", type: "submit" }, "Unlock settings")));
+    const setting = (label, on) => h("li", {}, h("div", {}, h("strong", {}, label)), h("span", { className: "pill" + (on ? " is-open" : "") }, on ? "On" : "Off"));
+    if (tab === "extra") return extra();
+    if (tab === "dashboard") return [usage.card()];
+    if (tab === "protection") return [card("Protection", h("ul", { className: "items" },
+      setting("Block adult sites", doc.adultProtection), setting("Close fully blocked sites instantly", doc.closeBlocked), setting("Block the extensions page", doc.blockExtensionsPage))), unlock];
+    if (tab === "devices") return [card("Devices", h("ul", { className: "items" }, (sync.state.devices || []).map(deviceRow))), unlock];
     return [
-      usage.card(),
       card("Your list", doc.items.length ? h("ul", { className: "items" }, doc.items.map((i) => {
         const st = itemState(sync.state, i);
         return h("li", {}, h("div", {}, h("strong", {}, i.name), h("small", {}, i.enabled ? summary(i) : "Off")), h("span", { className: "pill is-" + st }, i.enabled ? STATUS[st] : "Off"));
       })) : h("p", {}, "Nothing on your list yet.")),
-      card("Change settings", h("form", { onsubmit: guard(async () => {
-        const p = val("pw"); await sync.verify(p); await sync.pull();
-        password = p; loadDraft(); changed();
-      }) }, pw("pw", "Password", "current-password"), h("button", { className: "btn", type: "submit" }, "Unlock settings"))),
+      unlock,
     ];
   }
+
+  const deviceRow = (d, removable) => h("li", {},
+    h("div", {}, h("strong", {}, d.name || d.kind), h("small", {}, d.id === sync.state.deviceId ? "This device" : "Last synced " + new Date(d.last_seen).toLocaleString())),
+    removable === true && d.id !== sync.state.deviceId && h("button", { className: "btn ghost", title: "Remove from this list", onclick: guard(async () => { await sync.forgetDevice(password, d.id); await sync.pull(); }) }, "Remove"));
 
   function itemEditor(i) {
     const lines = (key, clean, ph) => h("textarea", { rows: 2, placeholder: ph, value: i[key].join("\n"),
@@ -135,10 +150,34 @@ export async function mountSettings(root, sync, platform = {}) {
     const has = (p) => draft.items.some((i) => i.id === p.id);
     const add = (over) => { const i = newItem(over); draft.items.push(i); editing = i.id; touch(); render(); };
     const codeText = sync.state.code;
+    if (tab === "extra") return extra();
+    if (tab === "dashboard") return [usage.card()];
+    if (tab === "protection") return [
+      card("Adult sites", check("Block adult sites", draft.adultProtection, (v) => { draft.adultProtection = v; }),
+        h("p", { className: "hint" }, "Uses ScreenGuard's list of well-known sites. It can't catch every site, and it doesn't cover iPhone.")),
+      card("Fully blocked sites", check("Close fully blocked sites instantly", draft.closeBlocked, (v) => { draft.closeBlocked = v; }),
+        h("p", { className: "hint" }, "In browsers with the extension: closes the tab when you open a fully blocked or adult site, instead of showing the block screen. Sites you can unlock with problems still show it.")),
+      card("Extensions page", check("Block the browser's extensions page", draft.blockExtensionsPage, (v) => { draft.blockExtensionsPage = v; }),
+        h("p", { className: "hint" }, "Keeps you from switching ScreenGuard off on the browser's extensions page. To change or update extensions, turn this off first. It can't stop someone removing ScreenGuard from its toolbar icon's menu.")),
+    ];
+    if (tab === "devices") return [
+      card("Sharing screen time", check("Combine screen time from all my devices", draft.syncUsage, (v) => { draft.syncUsage = v; }),
+        h("p", { className: "hint" }, "Sends each day's time per app and website to the sync server, so every device can show the total. Private windows are never counted. Turning this off deletes what was sent.")),
+      card("Devices",
+        h("p", {}, "To add a device, open ScreenGuard there and enter this sync code:"), h("code", { className: "code" }, codeText),
+        h("ul", { className: "items" }, (sync.state.devices || []).map((d) => deviceRow(d, true))),
+        h("button", { className: "btn ghost danger", onclick: guard(async () => {
+          if (!confirm("Disconnect this device? ScreenGuard will stop blocking here. Your settings stay on your other devices.")) return;
+          await sync.disconnect(); password = draft = null; dirty = false; changed();
+        }) }, "Disconnect this device")),
+      card("Password", h("form", { onsubmit: guard(async () => {
+        if (val("np1") !== val("np2")) throw new Error("The new passwords don't match.");
+        const p = val("np1"); await sync.changePassword(password, p); password = p; say("Password changed for all devices.");
+      }) }, h("div", { className: "row" }, pw("np1", "New password", "new-password"), pw("np2", "New password again", "new-password")), h("button", { className: "btn ghost", type: "submit" }, "Change password"))),
+    ];
     return [
       newCode && card("Your sync code", h("p", {}, "Enter this on each of your other devices to share these settings."),
         h("code", { className: "code" }, newCode), h("button", { className: "btn ghost", onclick: () => { newCode = null; render(); } }, "Got it")),
-      usage.card(),
       card("Your list",
         h("ul", { className: "items" }, draft.items.map((i) => h("li", { className: editing === i.id ? "open" : "" },
           h("div", { className: "itemhead" },
@@ -163,23 +202,6 @@ export async function mountSettings(root, sync, platform = {}) {
           field("Minutes per unlock", num(draft, "unlockMinutes", 1, 720))),
         field("Message while waiting", text(draft, "message", "Leave blank for a random quote")),
         field("Question before unlocking", text(draft, "reflection", "Still want to open it?"))),
-      card("Adult sites", check("Block adult sites", draft.adultProtection, (v) => { draft.adultProtection = v; }),
-        h("p", { className: "hint" }, "Uses ScreenGuard's list of well-known sites. It can't catch every site, and it doesn't cover iPhone.")),
-      card("Sharing screen time", check("Combine screen time from all my devices", draft.syncUsage, (v) => { draft.syncUsage = v; }),
-        h("p", { className: "hint" }, "Sends each day's time per app and website to the sync server, so every device can show the total. Private windows are never counted. Turning this off deletes what was sent.")),
-      card("Devices",
-        h("p", {}, "To add a device, open ScreenGuard there and enter this sync code:"), h("code", { className: "code" }, codeText),
-        h("ul", { className: "items" }, (sync.state.devices || []).map((d) => h("li", {},
-          h("div", {}, h("strong", {}, d.name || d.kind), h("small", {}, d.id === sync.state.deviceId ? "This device" : "Last synced " + new Date(d.last_seen).toLocaleString())),
-          d.id !== sync.state.deviceId && h("button", { className: "btn ghost", title: "Remove from this list", onclick: guard(async () => { await sync.forgetDevice(password, d.id); await sync.pull(); }) }, "Remove")))),
-        h("button", { className: "btn ghost danger", onclick: guard(async () => {
-          if (!confirm("Disconnect this device? ScreenGuard will stop blocking here. Your settings stay on your other devices.")) return;
-          await sync.disconnect(); password = draft = null; dirty = false; changed();
-        }) }, "Disconnect this device")),
-      card("Password", h("form", { onsubmit: guard(async () => {
-        if (val("np1") !== val("np2")) throw new Error("The new passwords don't match.");
-        const p = val("np1"); await sync.changePassword(password, p); password = p; say("Password changed for all devices.");
-      }) }, h("div", { className: "row" }, pw("np1", "New password", "new-password"), pw("np2", "New password again", "new-password")), h("button", { className: "btn ghost", type: "submit" }, "Change password"))),
     ];
   }
 
@@ -193,8 +215,11 @@ export async function mountSettings(root, sync, platform = {}) {
           password = draft = newCode = null; dirty = false; editing = null; say(""); render();
         } }, "Lock settings")),
       message && h("p", { className: "notice", role: "status" }, message),
+      sync.connected && h("nav", { className: "tabs", "aria-label": "Settings" }, Object.entries(TABS).map(([id, label]) => h("button", {
+        type: "button", id: "tab-" + id, "aria-current": tab === id ? "page" : null,
+        onclick: () => { tab = id; say(""); render(); scrollTo(0, 0); root.querySelector("#tab-" + id).focus(); } }, label))),
       ...(!sync.connected ? welcome() : password ? unlocked() : locked()).filter(Boolean),
-      sync.connected && platform.extra?.({ sync, rerender: render }), bar));
+      bar));
     scrollTo(0, y);
   }
 
@@ -205,7 +230,8 @@ export async function mountSettings(root, sync, platform = {}) {
       if (e.code === "offline" || !sync.state.doc) return;
     }
     if (password && !dirty && !editing) loadDraft();
-    const typing = root.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    const typing = root.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)
+      || [...root.querySelectorAll("input[id]")].some((i) => i.value); // a half-typed password must survive
     if (!dirty && !editing && !typing) render();
   };
   render();
