@@ -7,7 +7,7 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const STATUS = { open: "Open now", gate: "Needs unlocking", limit: "Daily limit reached", blocked: "Blocked now" };
 
 /**
- * platform: { kind, onChange?(), listApps?(): Promise<[{pkg,label}]>, extra?(ctx): Node|null, extraTab?, startOnExtra?, importDoc?(): Promise<doc|null> }
+ * platform: { kind, onChange?(), listApps?(): Promise<[{pkg,label}]>, extra?(ctx): Node|null, extraTab?, startOnExtra?, advanced?(ctx): Node (more cards for the Advanced tab), importDoc?(): Promise<doc|null> }
  */
 export async function mountSettings(root, sync, platform = {}) {
   let password = null;  // held in memory only while settings are unlocked
@@ -134,7 +134,7 @@ export async function mountSettings(root, sync, platform = {}) {
     if (tab === "dashboard") return [usage.card()];
     if (tab === "practice") return [practice];
     if (tab === "protection") return [card("Advanced", h("ul", { className: "items" },
-      setting("Block adult sites", doc.adultProtection), setting("Close strictly blocked sites instantly", doc.closeBlocked), setting("Block the extensions page", doc.blockExtensionsPage))), unlock];
+      setting("Block adult sites", doc.adultProtection), sitesOnly && setting("Super strict adult block", doc.adultStrict), setting("Close strictly blocked sites instantly", doc.closeBlocked), setting("Block the extensions page", doc.blockExtensionsPage), platform.advanced && setting("Clean up websites", doc.cleanup.length + doc.cleanupSites.length > 0))), unlock];
     if (tab === "devices") return [card("Devices", h("ul", { className: "items" }, (sync.state.devices || []).map(deviceRow))), unlock];
     const list = (items, none) => items.length ? h("ul", { className: "items" }, items.map((i) => {
       const st = itemState(sync.state, i);
@@ -237,6 +237,9 @@ export async function mountSettings(root, sync, platform = {}) {
     ];
   }
 
+  const lines = (label, key, id, placeholder) => h("label", { className: "field" }, h("span", {}, label), h("textarea", { id: "strict-" + id, rows: 5, placeholder, spellcheck: false, autocapitalize: "none", value: draft[key].join("\n"),
+    oninput: (e) => { draft[key] = e.target.value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean); touch(); } }));
+
   function unlocked() {
     const has = (p) => draft.items.some((i) => i.id === p.id);
     const row = (i) => h("li", { className: editing === i.id ? "open" : "" },
@@ -251,6 +254,8 @@ export async function mountSettings(root, sync, platform = {}) {
     if (tab === "dashboard") return [usage.card()];
     if (tab === "practice") return [practice];
     if (tab === "protection") return [
+      platform.advanced?.({ draft, touch, rerender: render, say }),
+      ...transfer(),
       card("To unlock something",
         choice("Challenge", draft.challenge, "type", { math: "Solve problems", none: "Just wait" }),
         draft.challenge.type === "math" && kindBoxes("Kinds of problem", draft.challenge.kinds, (k) => { draft.challenge.kinds = k; touch(); }),
@@ -262,7 +267,14 @@ export async function mountSettings(root, sync, platform = {}) {
         field("Message while waiting", text(draft, "message", "Shown first. Leave blank for encouragement only")),
         field("Question before unlocking", text(draft, "reflection", "Still want to open it?"))),
       card("Adult sites", check("Block adult sites", draft.adultProtection, (v) => { draft.adultProtection = v; }),
-        h("p", { className: "hint" }, "Uses ScreenGuard's list of well-known sites. It can't catch every site, and it doesn't cover iPhone.")),
+        h("p", { className: "hint" }, sitesOnly ? "Blocks a long list of adult sites, sites with adult words in their name, and adult searches. Also keeps safe search on. It can't catch everything."
+          : "The browser extension blocks a long list of adult sites, adult names and adult searches. The Windows and Android apps block only the most visited sites, and iPhone isn't covered.")),
+      sitesOnly && card("Super strict", check("Super strict adult block", draft.adultStrict, (v) => { draft.adultStrict = v; render(); }),
+        h("p", { className: "hint" }, "Google becomes the only search engine. Also blocks mirrors of X and Reddit, Telegram and other social sites, proxies, risky searches, and pages that look adult. Takes videos out of X and Reddit."),
+        h("p", { className: "hint" }, "This will block some harmless pages too. Instagram, TikTok, YouTube, Snapchat, LinkedIn and Discord keep working. It only works in the browser extension for now."),
+        draft.adultStrict && [lines("Your own words or websites to block, one per line", "strictWords", "words", "a name\nexample.com"),
+          h("p", { className: "hint" }, "Blocked in searches and website addresses. Short words only count on their own."),
+          lines("Websites to always allow, one per line", "strictAllow", "allow", "example.com")]),
       card("Extensions page", check("Block the browser's extensions page", draft.blockExtensionsPage, (v) => { draft.blockExtensionsPage = v; }),
         h("p", { className: "hint" }, "Keeps you from switching ScreenGuard off on the browser's extensions page. To change or update extensions, turn this off first. It can't stop someone removing ScreenGuard from its toolbar icon's menu.")),
     ];
@@ -291,7 +303,7 @@ export async function mountSettings(root, sync, platform = {}) {
         check("Close strictly blocked sites instantly", draft.closeBlocked, (v) => { draft.closeBlocked = v; }),
         h("p", { className: "hint" }, "In browsers with the extension: closes the tab instead of showing the block screen. This includes adult sites if you block those.")),
       card("Solve to unlock",
-        h("p", { className: "hint" }, "Each group has its own rules. Press Edit to add more websites to one. The problems and countdown are under Advanced."),
+        h("p", { className: "hint" }, "Each group has its own rules. Press Edit to add more websites to one. The problems, countdown and block list import are under Advanced."),
         rows(listed(draft.items).filter((i) => !strict(i))), appsNote(draft.items),
         h("div", { className: "chips" }, PRESETS.filter((p) => !has(p)).map((p) => h("button", { className: "chip", onclick: () => {
           const i = newItem({ ...structuredClone(p), domains: [] }); draft.items.push(i);
@@ -303,7 +315,6 @@ export async function mountSettings(root, sync, platform = {}) {
           const i = newItem({ name: d, domains: [d] }); draft.items.push(i); editing = i.id;
         }),
         !sitesOnly && h("button", { className: "btn ghost", onclick: () => { const i = newItem({ name: "New app" }); draft.items.push(i); editing = i.id; touch(); render(); } }, "Add an app")),
-      ...transfer(),
     ];
   }
 

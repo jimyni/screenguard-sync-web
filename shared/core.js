@@ -26,8 +26,13 @@ export const DEFAULT_DOC = {
   message: "",
   reflection: "",
   adultProtection: false,
+  adultStrict: false, // super strict. Only the browser extension uses these three (extension/strict.js)
+  strictWords: [],
+  strictAllow: [],
   closeBlocked: false, // browser extension: close tabs on fully blocked sites instead of showing the gate
   blockExtensionsPage: false, // browser extension: keep people off chrome://extensions
+  cleanup: [], // "youtube.shorts" and so on: parts of websites to remove. Only the browser extension uses these two (extension/cleanup.js)
+  cleanupSites: [], // [{ domain, gray, blur, still }]
   syncUsage: false, // send daily screen time to the server so devices can show each other's
 };
 
@@ -149,8 +154,14 @@ export function normalize(raw) {
     message: String(d.message || "").slice(0, 300),
     reflection: String(d.reflection || "").slice(0, 300),
     adultProtection: d.adultProtection === true,
+    adultStrict: d.adultStrict === true,
+    strictWords: strings(strings(d.strictWords).map((w) => w.toLowerCase().slice(0, 80))).slice(0, 300),
+    strictAllow: strings(strings(d.strictAllow).map(cleanDomain)).slice(0, 300),
     closeBlocked: d.closeBlocked === true,
     blockExtensionsPage: d.blockExtensionsPage === true,
+    cleanup: strings(d.cleanup).filter((k) => /^[a-z]+\.[a-z]+$/.test(k)),
+    cleanupSites: (Array.isArray(d.cleanupSites) ? d.cleanupSites : []).filter((s) => s && cleanDomain(s.domain || ""))
+      .map((s) => ({ domain: cleanDomain(s.domain), gray: s.gray === true, blur: s.blur === true, still: s.still === true })),
     syncUsage: d.syncUsage === true,
   };
 }
